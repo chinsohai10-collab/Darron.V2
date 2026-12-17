@@ -1,0 +1,1458 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local HttpService = game:GetService("HttpService")
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local SPEED_MIN = 1
+local SPEED_MAX = 1000
+local SPEED_DEFAULT = 16
+local JUMP_MIN = 1
+local JUMP_MAX = 200
+local JUMP_DEFAULT = 50
+local AIMBOT_FOV = 500
+local AIMBOT_SMOOTH = 1
+local AIMBOT_REQUIRE_VISIBLE = false
+local AIMBOT_LOCK_MODE = true
+local CAMERA_OFFSET = Vector3.new(0, 1, 0)
+local FLOAT_BTN_SIZE = 90
+local NOCLIP_REFRESH = 0.1
+local SPEED_REFRESH = 0.1
+local JUMP_REFRESH = 0.1
+
+local LAYOUT_W = 600
+local LAYOUT_H = 360
+local SIDEBAR_X = 12
+local SIDEBAR_W = 110
+local SIDEBAR_Y = 48
+local SIDEBAR_BTN_H = 40
+local CONTENT_X = SIDEBAR_X + SIDEBAR_W + 12
+local CONTENT_Y = 48
+local CONTENT_W = LAYOUT_W - CONTENT_X - 12
+local CONTENT_H = LAYOUT_H - CONTENT_Y - 12
+local ROW_H = 36
+local SLIDER_H = 44
+local ROW_SPACING = 4
+
+local BG_MODE = "asset"
+local BG_ASSET_ID = "rbxthumb://type=Asset&id=104866622986275&w=420&h=420"
+local BG_LOCAL_PATH = "bg.png"
+local BG_IMAGE_TRANSPARENCY = 0.25
+local BG_PANEL_TRANSPARENCY = 0.25
+
+local speedEnabled = false
+local speedThread = nil
+local currentSpeed = SPEED_DEFAULT
+local jumpEnabled = false
+local jumpThread = nil
+local currentJumpPower = JUMP_DEFAULT
+local infJumpEnabled = false
+local noclipEnabled = false
+local noclipThread = nil
+local originalCollide = setmetatable({}, {__mode = "k"})
+local aimbotEnabled = false
+local aimbotFloatBtn = nil
+local aimbotToggleRef = nil
+local fovCircle = nil
+local aimbotLockedTarget = nil
+local lockedTargetLabel = nil
+local savedCameraType = nil
+
+local highlightEnabled = false
+local highlights = {}
+local espNameEnabled = false
+local espDistanceEnabled = false
+local espElements = {}
+
+local antiAfkEnabled = false
+local antiAfkThread = nil
+local fpsDisplayEnabled = false
+local pingDisplayEnabled = false
+local fpsLabel = nil
+local pingLabel = nil
+
+local pages = {}
+local sidebarBtns = {}
+local activePage = nil
+local waypoints = {}
+
+local function tryLoadLocal(path)
+    if type(getcustomasset) == "function" then
+        local ok, res = pcall(getcustomasset, path)
+        if ok and res then return res end
+    end
+    if type(getsynasset) == "function" then
+        local ok, res = pcall(getsynasset, path)
+        if ok and res then return res end
+    end
+    return nil
+end
+
+local BG_IMAGE = nil
+if BG_MODE == "asset" then BG_IMAGE = BG_ASSET_ID
+elseif BG_MODE == "local" then BG_IMAGE = tryLoadLocal(BG_LOCAL_PATH) end
+local panelTransparency = BG_IMAGE and BG_PANEL_TRANSPARENCY or 0
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "darron.hub"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = PlayerGui
+
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Size = UDim2.new(0, 34, 0, 34)
+minimizeBtn.Position = UDim2.new(0, 12, 0, 48)
+minimizeBtn.BackgroundColor3 = Color3.fromRGB(36, 36, 46)
+minimizeBtn.BackgroundTransparency = panelTransparency
+minimizeBtn.BorderSizePixel = 0
+minimizeBtn.Text = "-"
+minimizeBtn.TextColor3 = Color3.fromRGB(235, 235, 245)
+minimizeBtn.Font = Enum.Font.GothamBold
+minimizeBtn.TextSize = 22
+minimizeBtn.AutoButtonColor = false
+minimizeBtn.ZIndex = 200
+minimizeBtn.Parent = screenGui
+local minBtnCorner = Instance.new("UICorner")
+minBtnCorner.CornerRadius = UDim.new(0, 6)
+minBtnCorner.Parent = minimizeBtn
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, LAYOUT_W, 0, LAYOUT_H)
+mainFrame.Position = UDim2.new(0.5, -LAYOUT_W / 2, 0.5, -LAYOUT_H / 2)
+mainFrame.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Parent = screenGui
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 10)
+mainCorner.Parent = mainFrame
+
+if BG_IMAGE then
+    local bgImage = Instance.new("ImageLabel")
+    bgImage.Size = UDim2.fromScale(1, 1)
+    bgImage.BackgroundTransparency = 1
+    bgImage.Image = BG_IMAGE
+    bgImage.ImageTransparency = BG_IMAGE_TRANSPARENCY
+    bgImage.ScaleType = Enum.ScaleType.Crop
+    bgImage.ZIndex = 1
+    bgImage.Parent = mainFrame
+end
+
+minimizeBtn.MouseButton1Click:Connect(function()
+    mainFrame.Visible = not mainFrame.Visible
+    minimizeBtn.Text = mainFrame.Visible and "-" or "+"
+end)
+
+local titleBar = Instance.new("Frame")
+titleBar.Size = UDim2.new(1, 0, 0, 38)
+titleBar.BackgroundColor3 = Color3.fromRGB(36, 36, 46)
+titleBar.BackgroundTransparency = panelTransparency
+titleBar.BorderSizePixel = 0
+titleBar.Parent = mainFrame
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -80, 1, 0)
+titleLabel.Position = UDim2.new(0, 14, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "darron.hub"
+titleLabel.TextColor3 = Color3.fromRGB(235, 235, 245)
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 17
+titleLabel.Parent = titleBar
+
+local dragging, dragInput, dragStart, startPos
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = mainFrame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+titleBar.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then dragInput = input end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        local delta = input.Position - dragStart
+        mainFrame.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + delta.X,
+            startPos.Y.Scale, startPos.Y.Offset + delta.Y
+        )
+    end
+end)
+
+-- Highlight
+local function applyHighlight(character)
+    if not character or highlights[character] then return end
+    local h = Instance.new("Highlight")
+    h.FillColor = Color3.fromRGB(255, 255, 255)
+    h.FillTransparency = 1
+    h.OutlineColor = Color3.fromHSV(0, 1, 1)
+    h.OutlineTransparency = 0
+    h.Parent = character
+    highlights[character] = h
+end
+local function clearAllHighlights()
+    for _, h in pairs(highlights) do
+        if h and h.Parent then h:Destroy() end
+    end
+    table.clear(highlights)
+end
+local function refreshHighlights()
+    for char, h in pairs(highlights) do
+        if not h or not h.Parent then highlights[char] = nil end
+    end
+    if not highlightEnabled then clearAllHighlights(); return end
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            applyHighlight(player.Character)
+        end
+    end
+end
+task.spawn(function()
+    local hue = 0
+    while true do
+        if highlightEnabled then
+            hue = (hue + 0.02) % 1
+            local color = Color3.fromHSV(hue, 1, 1)
+            for _, h in pairs(highlights) do
+                if h and h.Parent then h.OutlineColor = color end
+            end
+        end
+        task.wait(0.03)
+    end
+end)
+
+-- ESP
+local espContainer = Instance.new("Frame")
+espContainer.Size = UDim2.new(1, 0, 1, 0)
+espContainer.BackgroundTransparency = 1
+espContainer.Parent = screenGui
+
+local function destroyEspFor(player)
+    local e = espElements[player]
+    if not e then return end
+    if e.name then e.name:Destroy() end
+    if e.distance then e.distance:Destroy() end
+    espElements[player] = nil
+end
+local function createEspFor(player)
+    local e = {}
+    if espNameEnabled then
+        local lbl = Instance.new("TextLabel")
+        lbl.AnchorPoint = Vector2.new(0.5, 1)
+        lbl.Size = UDim2.new(0, 200, 0, 20)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = player.Name
+        lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+        lbl.TextStrokeTransparency = 0
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 14
+        lbl.ZIndex = 100
+        lbl.Parent = espContainer
+        e.name = lbl
+    end
+    if espDistanceEnabled then
+        local lbl = Instance.new("TextLabel")
+        lbl.AnchorPoint = Vector2.new(0.5, 0)
+        lbl.Size = UDim2.new(0, 200, 0, 20)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = "0m"
+        lbl.TextColor3 = Color3.fromRGB(200, 200, 100)
+        lbl.TextStrokeTransparency = 0
+        lbl.Font = Enum.Font.Gotham
+        lbl.TextSize = 12
+        lbl.ZIndex = 100
+        lbl.Parent = espContainer
+        e.distance = lbl
+    end
+    espElements[player] = e
+end
+local function resetAllEsp()
+    for player, _ in pairs(espElements) do destroyEspFor(player) end
+end
+local function updateEsp()
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    for player in pairs(espElements) do
+        if not player.Parent then destroyEspFor(player) end
+    end
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local char = player.Character
+            local head = char and char:FindFirstChild("Head")
+            local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+            if head and humanoid and humanoid.Health > 0 then
+                local screenPos, onScreen = camera:WorldToViewportPoint(head.Position)
+                if not espElements[player] then
+                    if espNameEnabled or espDistanceEnabled then createEspFor(player) end
+                end
+                local e = espElements[player]
+                if e and onScreen and screenPos.Z > 0 then
+                    if e.name then
+                        e.name.Visible = true
+                        e.name.Position = UDim2.new(0, screenPos.X, 0, screenPos.Y - 20)
+                    end
+                    if e.distance then
+                        e.distance.Visible = true
+                        local dist = (camera.CFrame.Position - head.Position).Magnitude
+                        e.distance.Text = string.format("%.0fm", dist)
+                        e.distance.Position = UDim2.new(0, screenPos.X, 0, screenPos.Y + 5)
+                    end
+                elseif e then
+                    if e.name then e.name.Visible = false end
+                    if e.distance then e.distance.Visible = false end
+                end
+            else
+                if espElements[player] then destroyEspFor(player) end
+            end
+        end
+    end
+end
+RunService.RenderStepped:Connect(updateEsp)
+
+-- Speed
+local function applySpeed()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.WalkSpeed = currentSpeed end
+end
+local function restoreSpeed()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.WalkSpeed = SPEED_DEFAULT end
+end
+local function startSpeedLoop()
+    if speedThread then return end
+    speedThread = task.spawn(function()
+        while speedEnabled do
+            pcall(applySpeed)
+            task.wait(SPEED_REFRESH)
+        end
+        restoreSpeed()
+        speedThread = nil
+        if speedEnabled then startSpeedLoop() end
+    end)
+end
+
+-- Jump
+local function applyJumpPower()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.UseJumpPower = true; hum.JumpPower = currentJumpPower end
+end
+local function restoreJumpPower()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.UseJumpPower = true; hum.JumpPower = JUMP_DEFAULT end
+end
+local function startJumpLoop()
+    if jumpThread then return end
+    jumpThread = task.spawn(function()
+        while jumpEnabled do
+            pcall(applyJumpPower)
+            task.wait(JUMP_REFRESH)
+        end
+        restoreJumpPower()
+        jumpThread = nil
+        if jumpEnabled then startJumpLoop() end
+    end)
+end
+
+UserInputService.JumpRequest:Connect(function()
+    if not infJumpEnabled then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+-- NoClip
+local function applyNoclip()
+    local char = LocalPlayer.Character
+    if not char then return end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            if originalCollide[part] == nil then originalCollide[part] = part.CanCollide end
+            if part.CanCollide then part.CanCollide = false end
+        end
+    end
+end
+local function restoreNoclip()
+    local char = LocalPlayer.Character
+    if char then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") and originalCollide[part] ~= nil then
+                part.CanCollide = originalCollide[part]
+            end
+        end
+    end
+    table.clear(originalCollide)
+end
+local function startNoclip()
+    if noclipThread then return end
+    noclipThread = task.spawn(function()
+        while noclipEnabled do
+            applyNoclip()
+            task.wait(NOCLIP_REFRESH)
+        end
+        restoreNoclip()
+        noclipThread = nil
+        if noclipEnabled then startNoclip() end
+    end)
+end
+
+-- Anti-AFK
+local function startAntiAfk()
+    if antiAfkThread then return end
+    antiAfkThread = task.spawn(function()
+        while antiAfkEnabled do
+            pcall(function()
+                local vu = game:GetService("VirtualUser")
+                vu:CaptureController()
+                vu:ClickButton1(Vector2.new(0, 0))
+            end)
+            task.wait(30)
+        end
+        antiAfkThread = nil
+        if antiAfkEnabled then startAntiAfk() end
+    end)
+end
+
+-- Aimbot
+local raycastParams = RaycastParams.new()
+raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+local function buildRaycastFilter()
+    local list = {}
+    if LocalPlayer.Character then table.insert(list, LocalPlayer.Character) end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then table.insert(list, p.Character) end
+    end
+    return list
+end
+local function isTargetVisible(targetRoot)
+    if not AIMBOT_REQUIRE_VISIBLE then return true end
+    local camera = workspace.CurrentCamera
+    if not camera then return false end
+    raycastParams.FilterDescendantsInstances = buildRaycastFilter()
+    local origin = camera.CFrame.Position
+    local dir = targetRoot.Position - origin
+    local result = workspace:Raycast(origin, dir, raycastParams)
+    return result == nil
+end
+local function getTargetPart(char)
+    return char:FindFirstChild("UpperTorso")
+        or char:FindFirstChild("Torso")
+        or char:FindFirstChild("HumanoidRootPart")
+        or char.PrimaryPart
+end
+local function isValidAimTarget(root)
+    if not root or not root.Parent then return false end
+    local char = root.Parent
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then return false end
+    if not isTargetVisible(root) then return false end
+    return true
+end
+local function findAimTarget()
+    if not AIMBOT_LOCK_MODE then aimbotLockedTarget = nil end
+    if aimbotLockedTarget then
+        if isValidAimTarget(aimbotLockedTarget) then return aimbotLockedTarget
+        else aimbotLockedTarget = nil end
+    end
+    local camera = workspace.CurrentCamera
+    if not camera then return nil end
+    local centerX = camera.ViewportSize.X * 0.5
+    local centerY = camera.ViewportSize.Y * 0.5
+    local best, bestDist = nil, AIMBOT_FOV
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player == LocalPlayer then continue end
+        local char = player.Character
+        if not char then continue end
+        local root = getTargetPart(char)
+        if not root then continue end
+        local humanoid = char:FindFirstChildOfClass("Humanoid")
+        if humanoid and humanoid.Health <= 0 then continue end
+        if not isTargetVisible(root) then continue end
+        local screenPos = camera:WorldToViewportPoint(root.Position)
+        if screenPos.Z <= 0 then continue end
+        local dx = screenPos.X - centerX
+        local dy = screenPos.Y - centerY
+        local dist = math.sqrt(dx * dx + dy * dy)
+        if dist < bestDist then bestDist = dist; best = root end
+    end
+    if best and AIMBOT_LOCK_MODE then aimbotLockedTarget = best end
+    return best, bestDist
+end
+local function takeOverCamera()
+    local camera = workspace.CurrentCamera
+    if not camera then return nil end
+    if camera.CameraType ~= Enum.CameraType.Scriptable then
+        if savedCameraType == nil then savedCameraType = camera.CameraType end
+        camera.CameraType = Enum.CameraType.Scriptable
+    end
+    return camera
+end
+local function releaseCamera()
+    local camera = workspace.CurrentCamera
+    if camera and savedCameraType ~= nil then
+        camera.CameraType = savedCameraType
+        savedCameraType = nil
+    end
+end
+local function aimAt(camera, target)
+    if not camera or not target then return end
+    local char = LocalPlayer.Character
+    local head = char and char:FindFirstChild("Head")
+    local camPos
+    if head then camPos = head.Position + CAMERA_OFFSET
+    else camPos = camera.CFrame.Position end
+    if (camPos - target.Position).Magnitude < 0.01 then return end
+    local lookAtCF = CFrame.lookAt(camPos, target.Position)
+    if AIMBOT_SMOOTH >= 0.99 then camera.CFrame = lookAtCF
+    else camera.CFrame = camera.CFrame:Lerp(lookAtCF, AIMBOT_SMOOTH) end
+end
+LocalPlayer.CharacterAdded:Connect(function()
+    aimbotLockedTarget = nil
+    releaseCamera()
+end)
+local function updateLockedTargetLabel()
+    if not lockedTargetLabel then return end
+    if aimbotEnabled then
+        local targetText = "Searching..."
+        if aimbotLockedTarget and aimbotLockedTarget.Parent then
+            targetText = aimbotLockedTarget.Parent.Name
+        end
+        lockedTargetLabel.Text = string.format("Locked: %s  |  FOV: %d", targetText, AIMBOT_FOV)
+        lockedTargetLabel.Visible = true
+    elseif lockedTargetLabel.Visible then
+        lockedTargetLabel.Text = ""
+        lockedTargetLabel.Visible = false
+    end
+end
+RunService:BindToRenderStep("darron_aimbot", Enum.RenderPriority.Last.Value, function()
+    if not aimbotEnabled then
+        releaseCamera()
+        updateLockedTargetLabel()
+        return
+    end
+    pcall(function()
+        local target = findAimTarget()
+        if target then
+            local camera = takeOverCamera()
+            if camera then aimAt(camera, target) end
+        else
+            releaseCamera()
+        end
+    end)
+    updateLockedTargetLabel()
+end)
+
+local function createFovCircle()
+    if fovCircle then return end
+    local c = Instance.new("Frame")
+    c.AnchorPoint = Vector2.new(0.5, 0.5)
+    c.Position = UDim2.new(0.5, 0, 0.5, 0)
+    c.Size = UDim2.new(0, AIMBOT_FOV * 2, 0, AIMBOT_FOV * 2)
+    c.BackgroundTransparency = 1
+    c.BorderSizePixel = 0
+    c.Active = false
+    c.ZIndex = 5
+    c.Parent = screenGui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = c
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(0, 255, 128)
+    stroke.Thickness = 3
+    stroke.Transparency = 0.35
+    stroke.Parent = c
+    fovCircle = c
+end
+local function updateFovCircleSize()
+    if fovCircle then fovCircle.Size = UDim2.new(0, AIMBOT_FOV * 2, 0, AIMBOT_FOV * 2) end
+end
+local function updateFovCircleVisibility()
+    if fovCircle then fovCircle.Visible = aimbotEnabled end
+end
+RunService:BindToRenderStep("darron_fov_center", Enum.RenderPriority.Camera.Value - 1, function()
+    if fovCircle and aimbotEnabled then
+        fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+    end
+end)
+
+local function updateAimbotFloatVisual()
+    if not aimbotFloatBtn then return end
+    if aimbotEnabled then
+        aimbotFloatBtn.BackgroundColor3 = Color3.fromRGB(60, 165, 95)
+        aimbotFloatBtn.Text = "AIM\nON"
+    else
+        aimbotFloatBtn.BackgroundColor3 = Color3.fromRGB(36, 36, 46)
+        aimbotFloatBtn.Text = "AIM"
+    end
+end
+local function toggleAimbot()
+    aimbotEnabled = not aimbotEnabled
+    if not aimbotEnabled then
+        aimbotLockedTarget = nil
+        releaseCamera()
+        if lockedTargetLabel then
+            lockedTargetLabel.Text = ""
+            lockedTargetLabel.Visible = false
+        end
+    end
+    updateAimbotFloatVisual()
+    updateFovCircleVisibility()
+    if aimbotToggleRef then aimbotToggleRef.setVisual(aimbotEnabled) end
+end
+local function createAimbotFloatBtn()
+    if aimbotFloatBtn then return end
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, FLOAT_BTN_SIZE, 0, FLOAT_BTN_SIZE)
+    btn.Position = UDim2.new(1, -FLOAT_BTN_SIZE - 20, 0.5, -FLOAT_BTN_SIZE / 2)
+    btn.BackgroundColor3 = Color3.fromRGB(36, 36, 46)
+    btn.BackgroundTransparency = 0.15
+    btn.BorderSizePixel = 0
+    btn.Text = "AIM"
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 20
+    btn.AutoButtonColor = false
+    btn.ZIndex = 150
+    btn.Parent = screenGui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 14)
+    corner.Parent = btn
+    local activeDragInput = nil
+    local dragStartF, startPosF
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            if activeDragInput then return end
+            activeDragInput = input
+            dragStartF = input.Position
+            startPosF = btn.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if input == activeDragInput then
+            local delta = input.Position - dragStartF
+            btn.Position = UDim2.new(
+                startPosF.X.Scale, startPosF.X.Offset + delta.X,
+                startPosF.Y.Scale, startPosF.Y.Offset + delta.Y
+            )
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input == activeDragInput then
+            if (input.Position - dragStartF).Magnitude < 5 then toggleAimbot() end
+            activeDragInput = nil
+        end
+    end)
+    aimbotFloatBtn = btn
+    updateAimbotFloatVisual()
+end
+local function destroyAimbotFloatBtn()
+    if aimbotFloatBtn then aimbotFloatBtn:Destroy(); aimbotFloatBtn = nil end
+end
+local function toggleAimbotFloatBtn()
+    if aimbotFloatBtn then destroyAimbotFloatBtn()
+    else createAimbotFloatBtn() end
+end
+
+lockedTargetLabel = Instance.new("TextLabel")
+lockedTargetLabel.AnchorPoint = Vector2.new(0.5, 0)
+lockedTargetLabel.Size = UDim2.new(0, 280, 0, 30)
+lockedTargetLabel.Position = UDim2.new(0.5, 0, 0, 40)
+lockedTargetLabel.BackgroundColor3 = Color3.fromRGB(36, 36, 46)
+lockedTargetLabel.BackgroundTransparency = 0.25
+lockedTargetLabel.BorderSizePixel = 0
+lockedTargetLabel.Text = ""
+lockedTargetLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+lockedTargetLabel.Font = Enum.Font.GothamBold
+lockedTargetLabel.TextSize = 15
+lockedTargetLabel.Visible = false
+lockedTargetLabel.ZIndex = 120
+lockedTargetLabel.Parent = screenGui
+local llc = Instance.new("UICorner")
+llc.CornerRadius = UDim.new(0, 8)
+llc.Parent = lockedTargetLabel
+
+-- FPS / Ping labels
+fpsLabel = Instance.new("TextLabel")
+fpsLabel.Size = UDim2.new(0, 100, 0, 24)
+fpsLabel.Position = UDim2.new(0, 12, 0, 12)
+fpsLabel.BackgroundTransparency = 1
+fpsLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+fpsLabel.TextStrokeTransparency = 0
+fpsLabel.Font = Enum.Font.GothamBold
+fpsLabel.TextSize = 14
+fpsLabel.Text = "FPS: --"
+fpsLabel.Visible = false
+fpsLabel.ZIndex = 200
+fpsLabel.Parent = screenGui
+
+pingLabel = Instance.new("TextLabel")
+pingLabel.Size = UDim2.new(0, 100, 0, 24)
+pingLabel.Position = UDim2.new(0, 12, 0, 36)
+pingLabel.BackgroundTransparency = 1
+pingLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+pingLabel.TextStrokeTransparency = 0
+pingLabel.Font = Enum.Font.GothamBold
+pingLabel.TextSize = 14
+pingLabel.Text = "Ping: --"
+pingLabel.Visible = false
+pingLabel.ZIndex = 200
+pingLabel.Parent = screenGui
+
+local fpsFrameCount = 0
+local lastFpsUpdate = tick()
+RunService.RenderStepped:Connect(function()
+    fpsFrameCount = fpsFrameCount + 1
+    local now = tick()
+    if now - lastFpsUpdate >= 1 then
+        if fpsDisplayEnabled then
+            fpsLabel.Text = "FPS: " .. fpsFrameCount
+            fpsLabel.Visible = true
+        else
+            fpsLabel.Visible = false
+        end
+        fpsFrameCount = 0
+        lastFpsUpdate = now
+    end
+end)
+
+task.spawn(function()
+    while true do
+        if pingDisplayEnabled then
+            local ok, ping = pcall(function()
+                local stats = game:GetService("Stats")
+                return stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+            end)
+            if ok and ping then
+                pingLabel.Text = "Ping: " .. math.floor(ping) .. "ms"
+                pingLabel.Visible = true
+            end
+        else
+            pingLabel.Visible = false
+        end
+        task.wait(1)
+    end
+end)
+
+-- Row / SliderRow / ButtonRow
+local function createRow(parent, y, labelText, callback, extraBtn)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(0, CONTENT_W - 16, 0, ROW_H)
+    row.Position = UDim2.new(0, 8, 0, y)
+    row.BackgroundColor3 = Color3.fromRGB(32, 32, 42)
+    row.BackgroundTransparency = panelTransparency
+    row.BorderSizePixel = 0
+    row.Active = false
+    row.Parent = parent
+    local rc = Instance.new("UICorner")
+    rc.CornerRadius = UDim.new(0, 6)
+    rc.Parent = row
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, extraBtn and -135 or -80, 1, 0)
+    label.Position = UDim2.new(0, 12, 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = labelText
+    label.TextColor3 = Color3.fromRGB(225, 225, 235)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 14
+    label.Active = false
+    label.Parent = row
+    if extraBtn then
+        local eb = Instance.new("TextButton")
+        eb.Size = UDim2.new(0, 40, 0, 24)
+        eb.Position = UDim2.new(1, -112, 0.5, -12)
+        eb.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+        eb.BorderSizePixel = 0
+        eb.Text = extraBtn.text
+        eb.TextColor3 = Color3.fromRGB(200, 200, 210)
+        eb.Font = Enum.Font.GothamBold
+        eb.TextSize = 12
+        eb.AutoButtonColor = false
+        eb.Parent = row
+        local ec = Instance.new("UICorner")
+        ec.CornerRadius = UDim.new(0, 6)
+        ec.Parent = eb
+        eb.MouseButton1Click:Connect(extraBtn.callback)
+    end
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Size = UDim2.new(0, 56, 0, 24)
+    toggleBtn.Position = UDim2.new(1, -68, 0.5, -12)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Color3.fromRGB(200, 200, 210)
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 12
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = row
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 6)
+    bc.Parent = toggleBtn
+    local state = false
+    local function setVisual(s)
+        state = s
+        if s then
+            toggleBtn.Text = "ON"
+            toggleBtn.BackgroundColor3 = Color3.fromRGB(60, 165, 95)
+            toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        else
+            toggleBtn.Text = "OFF"
+            toggleBtn.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+            toggleBtn.TextColor3 = Color3.fromRGB(200, 200, 210)
+        end
+    end
+    toggleBtn.MouseButton1Click:Connect(function()
+        setVisual(not state)
+        callback(state)
+    end)
+    return { setVisual = setVisual, toggleBtn = toggleBtn, row = row }
+end
+
+local function createSliderRow(parent, y, labelText, minVal, maxVal, initVal, onChanged)
+    local currentValue = initVal
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(0, CONTENT_W - 16, 0, SLIDER_H)
+    row.Position = UDim2.new(0, 8, 0, y)
+    row.BackgroundColor3 = Color3.fromRGB(32, 32, 42)
+    row.BackgroundTransparency = panelTransparency
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    local rc = Instance.new("UICorner")
+    rc.CornerRadius = UDim.new(0, 6)
+    rc.Parent = row
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -24, 0, 20)
+    label.Position = UDim2.new(0, 12, 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = labelText .. ": " .. tostring(initVal)
+    label.TextColor3 = Color3.fromRGB(225, 225, 235)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 14
+    label.Active = false
+    label.Parent = row
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, -24, 0, 6)
+    track.Position = UDim2.new(0, 12, 0, SLIDER_H - 12)
+    track.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+    track.BorderSizePixel = 0
+    track.Parent = row
+    local tc = Instance.new("UICorner")
+    tc.CornerRadius = UDim.new(1, 0)
+    tc.Parent = track
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(0, 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(60, 165, 95)
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    local fc = Instance.new("UICorner")
+    fc.CornerRadius = UDim.new(1, 0)
+    fc.Parent = fill
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 16, 0, 16)
+    knob.Position = UDim2.new(0, -8, 0.5, -8)
+    knob.BackgroundColor3 = Color3.fromRGB(235, 235, 245)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 2
+    knob.Parent = track
+    local kc = Instance.new("UICorner")
+    kc.CornerRadius = UDim.new(1, 0)
+    kc.Parent = knob
+    local function updateUI(ratio)
+        fill.Size = UDim2.new(ratio, 0, 1, 0)
+        knob.Position = UDim2.new(ratio, -8, 0.5, -8)
+    end
+    local function updateValue(value)
+        value = math.clamp(math.floor(value + 0.5), minVal, maxVal)
+        currentValue = value
+        updateUI((value - minVal) / (maxVal - minVal))
+        label.Text = labelText .. ": " .. tostring(value)
+        onChanged(value)
+    end
+    local function setFromPixel(px)
+        local absX = track.AbsolutePosition.X
+        local absW = math.max(track.AbsoluteSize.X, 1)
+        local ratio = math.clamp((px - absX) / absW, 0, 1)
+        updateValue(minVal + ratio * (maxVal - minVal))
+    end
+    updateUI((initVal - minVal) / (maxVal - minVal))
+    local activeSliderInput = nil
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            if activeSliderInput then return end
+            activeSliderInput = input
+            setFromPixel(input.Position.X)
+        end
+    end)
+    knob.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            if activeSliderInput then return end
+            activeSliderInput = input
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if input == activeSliderInput then setFromPixel(input.Position.X) end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input == activeSliderInput then activeSliderInput = nil end
+    end)
+    return { row = row, setValue = updateValue }
+end
+
+local function createActionRow(parent, y, labelText, buttonText, callback)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(0, CONTENT_W - 16, 0, ROW_H)
+    row.Position = UDim2.new(0, 8, 0, y)
+    row.BackgroundColor3 = Color3.fromRGB(32, 32, 42)
+    row.BackgroundTransparency = panelTransparency
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    local rc = Instance.new("UICorner")
+    rc.CornerRadius = UDim.new(0, 6)
+    rc.Parent = row
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -110, 1, 0)
+    label.Position = UDim2.new(0, 12, 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = labelText
+    label.TextColor3 = Color3.fromRGB(225, 225, 235)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 14
+    label.Parent = row
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 90, 0, 26)
+    btn.Position = UDim2.new(1, -100, 0.5, -13)
+    btn.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+    btn.BorderSizePixel = 0
+    btn.Text = buttonText
+    btn.TextColor3 = Color3.fromRGB(225, 225, 235)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 12
+    btn.AutoButtonColor = false
+    btn.Parent = row
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 6)
+    bc.Parent = btn
+    btn.MouseButton1Click:Connect(callback)
+end
+
+local function createSidebarBtn(y, text, pageName)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, SIDEBAR_W, 0, SIDEBAR_BTN_H)
+    btn.Position = UDim2.new(0, SIDEBAR_X, 0, SIDEBAR_Y + y)
+    btn.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
+    btn.BackgroundTransparency = panelTransparency
+    btn.BorderSizePixel = 0
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(225, 225, 235)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 14
+    btn.AutoButtonColor = false
+    btn.Parent = mainFrame
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = btn
+    sidebarBtns[pageName] = btn
+    return btn
+end
+
+local function createPage(name)
+    local p = Instance.new("Frame")
+    p.Size = UDim2.new(0, CONTENT_W, 0, CONTENT_H)
+    p.Position = UDim2.new(0, CONTENT_X, 0, CONTENT_Y)
+    p.BackgroundTransparency = 1
+    p.Visible = false
+    p.Parent = mainFrame
+    pages[name] = p
+    return p
+end
+
+local funPage = createPage("fun")
+local aimPage = createPage("aim")
+local tpPage = createPage("tp")
+local visualPage = createPage("visual")
+local miscPage = createPage("misc")
+
+-- Teleport page
+local tpTopBar = Instance.new("Frame")
+tpTopBar.Size = UDim2.new(1, 0, 0, 30)
+tpTopBar.BackgroundTransparency = 1
+tpTopBar.Parent = tpPage
+
+local savePosBtn = Instance.new("TextButton")
+savePosBtn.Size = UDim2.new(0.25, -2, 1, 0)
+savePosBtn.Position = UDim2.new(0, 0, 0, 0)
+savePosBtn.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+savePosBtn.BorderSizePixel = 0
+savePosBtn.Text = "Save Position"
+savePosBtn.TextColor3 = Color3.fromRGB(225, 225, 235)
+savePosBtn.Font = Enum.Font.GothamBold
+savePosBtn.TextSize = 11
+savePosBtn.AutoButtonColor = false
+savePosBtn.Parent = tpTopBar
+local spc = Instance.new("UICorner")
+spc.CornerRadius = UDim.new(0, 5)
+spc.Parent = savePosBtn
+
+local waypointsBtn = Instance.new("TextButton")
+waypointsBtn.Size = UDim2.new(0.25, -2, 1, 0)
+waypointsBtn.Position = UDim2.new(0.25, 2, 0, 0)
+waypointsBtn.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+waypointsBtn.BorderSizePixel = 0
+waypointsBtn.Text = "Waypoints"
+waypointsBtn.TextColor3 = Color3.fromRGB(225, 225, 235)
+waypointsBtn.Font = Enum.Font.GothamBold
+waypointsBtn.TextSize = 11
+waypointsBtn.AutoButtonColor = false
+waypointsBtn.Parent = tpTopBar
+local wbc = Instance.new("UICorner")
+wbc.CornerRadius = UDim.new(0, 5)
+wbc.Parent = waypointsBtn
+
+local returnBtn = Instance.new("TextButton")
+returnBtn.Size = UDim2.new(0.25, -2, 1, 0)
+returnBtn.Position = UDim2.new(0.5, 2, 0, 0)
+returnBtn.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+returnBtn.BorderSizePixel = 0
+returnBtn.Text = "Return to Spawn"
+returnBtn.TextColor3 = Color3.fromRGB(225, 225, 235)
+returnBtn.Font = Enum.Font.GothamBold
+returnBtn.TextSize = 11
+returnBtn.AutoButtonColor = false
+returnBtn.Parent = tpTopBar
+local rbc = Instance.new("UICorner")
+rbc.CornerRadius = UDim.new(0, 5)
+rbc.Parent = returnBtn
+
+local playerBtn = Instance.new("TextButton")
+playerBtn.Size = UDim2.new(0.25, -2, 1, 0)
+playerBtn.Position = UDim2.new(0.75, 2, 0, 0)
+playerBtn.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+playerBtn.BorderSizePixel = 0
+playerBtn.Text = "Player"
+playerBtn.TextColor3 = Color3.fromRGB(225, 225, 235)
+playerBtn.Font = Enum.Font.GothamBold
+playerBtn.TextSize = 11
+playerBtn.AutoButtonColor = false
+playerBtn.Parent = tpTopBar
+local pbc = Instance.new("UICorner")
+pbc.CornerRadius = UDim.new(0, 5)
+pbc.Parent = playerBtn
+
+local tpDivider = Instance.new("Frame")
+tpDivider.Size = UDim2.new(1, 0, 0, 1)
+tpDivider.Position = UDim2.new(0, 0, 0, 36)
+tpDivider.BackgroundColor3 = Color3.fromRGB(48, 48, 60)
+tpDivider.BackgroundTransparency = 0.5
+tpDivider.BorderSizePixel = 0
+tpDivider.Parent = tpPage
+
+local tpContent = Instance.new("Frame")
+tpContent.Size = UDim2.new(1, 0, 1, -44)
+tpContent.Position = UDim2.new(0, 0, 0, 44)
+tpContent.BackgroundTransparency = 1
+tpContent.Parent = tpPage
+
+local emptyHint = Instance.new("TextLabel")
+emptyHint.Size = UDim2.new(1, 0, 1, 0)
+emptyHint.BackgroundTransparency = 1
+emptyHint.Text = "Click Player or Waypoints"
+emptyHint.TextColor3 = Color3.fromRGB(150, 150, 170)
+emptyHint.Font = Enum.Font.Gotham
+emptyHint.TextSize = 14
+emptyHint.Parent = tpContent
+
+local tpScroll = Instance.new("ScrollingFrame")
+tpScroll.Size = UDim2.new(1, 0, 1, 0)
+tpScroll.BackgroundTransparency = 1
+tpScroll.BorderSizePixel = 0
+tpScroll.ScrollBarThickness = 4
+tpScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+tpScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+tpScroll.Visible = false
+tpScroll.Parent = tpContent
+local tpLayout = Instance.new("UIListLayout")
+tpLayout.Padding = UDim.new(0, 4)
+tpLayout.SortOrder = Enum.SortOrder.Name
+tpLayout.Parent = tpScroll
+
+local wpScroll = Instance.new("ScrollingFrame")
+wpScroll.Size = UDim2.new(1, 0, 1, 0)
+wpScroll.BackgroundTransparency = 1
+wpScroll.BorderSizePixel = 0
+wpScroll.ScrollBarThickness = 4
+wpScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+wpScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+wpScroll.Visible = false
+wpScroll.Parent = tpContent
+local wpLayout = Instance.new("UIListLayout")
+wpLayout.Padding = UDim.new(0, 4)
+wpLayout.SortOrder = Enum.SortOrder.LayoutOrder
+wpLayout.Parent = wpScroll
+
+local function teleportTo(player)
+    local char = LocalPlayer.Character
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local targetChar = player.Character
+    if not targetChar then return end
+    local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
+    if not targetRoot then return end
+    root.CFrame = targetRoot.CFrame * CFrame.new(0, 0, 3)
+    root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+end
+
+local function refreshTpList()
+    for _, child in ipairs(tpScroll:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(1, 0, 0, 32)
+            btn.BackgroundColor3 = Color3.fromRGB(32, 32, 42)
+            btn.BorderSizePixel = 0
+            btn.Text = player.Name
+            btn.TextColor3 = Color3.fromRGB(225, 225, 235)
+            btn.Font = Enum.Font.Gotham
+            btn.TextSize = 13
+            btn.AutoButtonColor = false
+            btn.Parent = tpScroll
+            local c = Instance.new("UICorner")
+            c.CornerRadius = UDim.new(0, 5)
+            c.Parent = btn
+            btn.MouseButton1Click:Connect(function()
+                teleportTo(player)
+            end)
+        end
+    end
+end
+
+local function refreshWaypointList()
+    for _, child in ipairs(wpScroll:GetChildren()) do
+        if child:IsA("Frame") or child:IsA("TextLabel") then child:Destroy() end
+    end
+    if #waypoints == 0 then
+        local empty = Instance.new("TextLabel")
+        empty.Size = UDim2.new(1, 0, 0, 32)
+        empty.BackgroundTransparency = 1
+        empty.Text = "No waypoints. Click Save Position."
+        empty.TextColor3 = Color3.fromRGB(150, 150, 170)
+        empty.Font = Enum.Font.Gotham
+        empty.TextSize = 13
+        empty.Parent = wpScroll
+        return
+    end
+    for i, wp in ipairs(waypoints) do
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, 32)
+        row.BackgroundColor3 = Color3.fromRGB(32, 32, 42)
+        row.BorderSizePixel = 0
+        row.Parent = wpScroll
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 5)
+        c.Parent = row
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, -90, 1, 0)
+        lbl.Position = UDim2.new(0, 8, 0, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = wp.name
+        lbl.TextColor3 = Color3.fromRGB(225, 225, 235)
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Font = Enum.Font.Gotham
+        lbl.TextSize = 13
+        lbl.Parent = row
+        local tpBtn = Instance.new("TextButton")
+        tpBtn.Size = UDim2.new(0, 40, 0, 24)
+        tpBtn.Position = UDim2.new(1, -84, 0.5, -12)
+        tpBtn.BackgroundColor3 = Color3.fromRGB(60, 165, 95)
+        tpBtn.BorderSizePixel = 0
+        tpBtn.Text = "TP"
+        tpBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        tpBtn.Font = Enum.Font.GothamBold
+        tpBtn.TextSize = 11
+        tpBtn.AutoButtonColor = false
+        tpBtn.Parent = row
+        local tc = Instance.new("UICorner")
+        tc.CornerRadius = UDim.new(0, 5)
+        tc.Parent = tpBtn
+        local delBtn = Instance.new("TextButton")
+        delBtn.Size = UDim2.new(0, 40, 0, 24)
+        delBtn.Position = UDim2.new(1, -40, 0.5, -12)
+        delBtn.BackgroundColor3 = Color3.fromRGB(180, 60, 60)
+        delBtn.BorderSizePixel = 0
+        delBtn.Text = "Del"
+        delBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        delBtn.Font = Enum.Font.GothamBold
+        delBtn.TextSize = 11
+        delBtn.AutoButtonColor = false
+        delBtn.Parent = row
+        local dc = Instance.new("UICorner")
+        dc.CornerRadius = UDim.new(0, 5)
+        dc.Parent = delBtn
+        tpBtn.MouseButton1Click:Connect(function()
+            local char = LocalPlayer.Character
+            if not char then return end
+            local root = char:FindFirstChild("HumanoidRootPart")
+            if not root then return end
+            root.CFrame = wp.pos
+            root.AssemblyLinearVelocity = Vector3.zero
+        end)
+        delBtn.MouseButton1Click:Connect(function()
+            table.remove(waypoints, i)
+            for idx, w in ipairs(waypoints) do w.name = "Pos #" .. idx end
+            refreshWaypointList()
+        end)
+    end
+end
+
+local function setActiveBtn(activeBtn, active)
+    if active then
+        activeBtn.BackgroundColor3 = Color3.fromRGB(60, 165, 95)
+        activeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    else
+        activeBtn.BackgroundColor3 = Color3.fromRGB(58, 58, 72)
+        activeBtn.TextColor3 = Color3.fromRGB(225, 225, 235)
+    end
+end
+
+savePosBtn.MouseButton1Click:Connect(function()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    table.insert(waypoints, { pos = root.CFrame, name = "Pos #" .. (#waypoints + 1) })
+    if wpScroll.Visible then refreshWaypointList() end
+end)
+
+waypointsBtn.MouseButton1Click:Connect(function()
+    if wpScroll.Visible then
+        wpScroll.Visible = false
+        emptyHint.Visible = true
+        setActiveBtn(waypointsBtn, false)
+    else
+        wpScroll.Visible = true
+        tpScroll.Visible = false
+        emptyHint.Visible = false
+        setActiveBtn(waypointsBtn, true)
+        setActiveBtn(playerBtn, false)
+        refreshWaypointList()
+    end
+end)
+
+returnBtn.MouseButton1Click:Connect(function()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local spawn = workspace:FindFirstChildOfClass("SpawnLocation")
+    if spawn then
+        root.CFrame = spawn.CFrame + Vector3.new(0, 4, 0)
+    else
+        root.CFrame = CFrame.new(0, 100, 0)
+    end
+    root.AssemblyLinearVelocity = Vector3.zero
+end)
+
+playerBtn.MouseButton1Click:Connect(function()
+    if tpScroll.Visible then
+        tpScroll.Visible = false
+        emptyHint.Visible = true
+        setActiveBtn(playerBtn, false)
+    else
+        tpScroll.Visible = true
+        wpScroll.Visible = false
+        emptyHint.Visible = false
+        setActiveBtn(playerBtn, true)
+        setActiveBtn(waypointsBtn, false)
+        refreshTpList()
+    end
+end)
+
+-- Sidebar
+local btnFun = createSidebarBtn(0, "Player", "fun")
+local btnAim = createSidebarBtn(46, "Aim", "aim")
+local btnTp = createSidebarBtn(92, "Teleport", "tp")
+local btnVis = createSidebarBtn(138, "Visual", "visual")
+local btnMisc = createSidebarBtn(184, "Misc", "misc")
+
+local function switchPage(name)
+    for n, p in pairs(pages) do p.Visible = (n == name) end
+    for n, b in pairs(sidebarBtns) do
+        if n == name then
+            b.BackgroundColor3 = Color3.fromRGB(60, 165, 95)
+            b.TextColor3 = Color3.fromRGB(255, 255, 255)
+        else
+            b.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
+            b.TextColor3 = Color3.fromRGB(225, 225, 235)
+        end
+    end
+    activePage = name
+    if name == "tp" then
+        tpScroll.Visible = false
+        wpScroll.Visible = false
+        emptyHint.Visible = true
+        setActiveBtn(playerBtn, false)
+        setActiveBtn(waypointsBtn, false)
+    end
+end
+
+btnFun.MouseButton1Click:Connect(function() switchPage("fun") end)
+btnAim.MouseButton1Click:Connect(function() switchPage("aim") end)
+btnTp.MouseButton1Click:Connect(function() switchPage("tp") end)
+btnVis.MouseButton1Click:Connect(function() switchPage("visual") end)
+btnMisc.MouseButton1Click:Connect(function() switchPage("misc") end)
+
+-- Player page
+local fy = 0
+createRow(funPage, fy, "Speed", function(on)
+    speedEnabled = on
+    if on then startSpeedLoop() else restoreSpeed() end
+end)
+fy = fy + ROW_H + ROW_SPACING
+createSliderRow(funPage, fy, "Speed Value", SPEED_MIN, SPEED_MAX, currentSpeed, function(v)
+    currentSpeed = v
+    if speedEnabled then pcall(applySpeed) end
+end)
+fy = fy + SLIDER_H + ROW_SPACING
+createRow(funPage, fy, "Jump", function(on)
+    jumpEnabled = on
+    if on then startJumpLoop() else restoreJumpPower() end
+end)
+fy = fy + ROW_H + ROW_SPACING
+createSliderRow(funPage, fy, "Jump Value", JUMP_MIN, JUMP_MAX, currentJumpPower, function(v)
+    currentJumpPower = v
+    if jumpEnabled then pcall(applyJumpPower) end
+end)
+fy = fy + SLIDER_H + ROW_SPACING
+createRow(funPage, fy, "Infinite Jump", function(on) infJumpEnabled = on end)
+fy = fy + ROW_H + ROW_SPACING
+createRow(funPage, fy, "NoClip", function(on)
+    noclipEnabled = on
+    if on then startNoclip() end
+end)
+
+-- Aim page
+local ay = 0
+aimbotToggleRef = createRow(aimPage, ay, "Aimbot", function(on)
+    aimbotEnabled = on
+    if not on then
+        aimbotLockedTarget = nil
+        releaseCamera()
+        if lockedTargetLabel then
+            lockedTargetLabel.Text = ""
+            lockedTargetLabel.Visible = false
+        end
+    end
+    updateAimbotFloatVisual()
+    updateFovCircleVisibility()
+end, { text = "UI", callback = toggleAimbotFloatBtn })
+ay = ay + ROW_H + ROW_SPACING
+createSliderRow(aimPage, ay, "Aim FOV", 10, 500, AIMBOT_FOV, function(v)
+    AIMBOT_FOV = v
+    updateFovCircleSize()
+    updateLockedTargetLabel()
+end)
+
+-- Visual page
+local vy = 0
+createRow(visualPage, vy, "Highlight", function(on)
+    highlightEnabled = on
+    if on then refreshHighlights() else clearAllHighlights() end
+end)
+vy = vy + ROW_H + ROW_SPACING
+createRow(visualPage, vy, "Name ESP", function(on)
+    espNameEnabled = on
+    resetAllEsp()
+end)
+vy = vy + ROW_H + ROW_SPACING
+createRow(visualPage, vy, "Distance ESP", function(on)
+    espDistanceEnabled = on
+    resetAllEsp()
+end)
+
+-- Misc page
+local my = 0
+createRow(miscPage, my, "Anti-AFK", function(on)
+    antiAfkEnabled = on
+    if on then startAntiAfk() end
+end)
+my = my + ROW_H + ROW_SPACING
+createRow(miscPage, my, "FPS Display", function(on)
+    fpsDisplayEnabled = on
+    if not on then fpsLabel.Visible = false end
+end)
+my = my + ROW_H + ROW_SPACING
+createRow(miscPage, my, "Ping Display", function(on)
+    pingDisplayEnabled = on
+    if not on then pingLabel.Visible = false end
+end)
+my = my + ROW_H + ROW_SPACING
+createActionRow(miscPage, my, "Rejoin", "Rejoin", function()
+    local ok, TeleportService = pcall(function() return game:GetService("TeleportService") end)
+    if ok and TeleportService then
+        pcall(function()
+            TeleportService:Teleport(game.PlaceId, LocalPlayer)
+        end)
+    end
+end)
+my = my + ROW_H + ROW_SPACING
+createActionRow(miscPage, my, "Server Hop", "Hop", function()
+    local placeId = game.PlaceId
+    local url = "https://games.roblox.com/v1/games/" .. placeId .. "/servers/Public?sortOrder=Asc&limit=100"
+    local ok, response = pcall(game.HttpGet, game, url)
+    if not ok or not response then return end
+    local success, data = pcall(function() return HttpService:JSONDecode(response) end)
+    if not success or not data or not data.data then return end
+    local TeleportService = game:GetService("TeleportService")
+    for _, server in ipairs(data.data) do
+        if server.id ~= game.JobId and server.playing < server.maxPlayers then
+            pcall(function()
+                TeleportService:TeleportToPlaceInstance(placeId, server.id, LocalPlayer)
+            end)
+            return
+        end
+    end
+end)
+
+-- Init
+switchPage("fun")
+createFovCircle()
+updateFovCircleVisibility()
+
+Players.PlayerAdded:Connect(function()
+    if activePage == "tp" and tpScroll.Visible then refreshTpList() end
+end)
+Players.PlayerRemoving:Connect(function()
+    if activePage == "tp" and tpScroll.Visible then refreshTpList() end
+end)
+task.spawn(function()
+    while true do
+        task.wait(2)
+        if activePage == "tp" and tpScroll.Visible then refreshTpList() end
+    end
+end)
